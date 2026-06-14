@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Embedded Chatbot</title>
+    <style>
+        /* Basic styling for the chat container and toggle button */
+        body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: Arial, sans-serif; }
+        #chat-container { display: none; position: fixed; bottom: 10px; right: 10px; width: 350px; height: 500px; border: 1px solid #ccc; flex-direction: column; background-color: #007bff; }
+        #chat-messages { flex: 1; padding: 10px; overflow-y: auto; border-bottom: 1px solid #ccc; }
+        #chat-input { display: flex; padding: 10px; background-color: #f1f1f1; }
+        #chat-input input { flex: 1; padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+        #chat-input button { padding: 8px; margin-left: 10px; background-color: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        #chat-toggle-btn { position: fixed; bottom: 10px; right: 10px; width: 50px; height: 50px; background-color: #007bff; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+        #chat-toggle-btn svg { width: 30px; height: 30px; fill: #fff; }
+    </style>
+</head>
+<body>
+    <!-- Toggle button to open the chat window -->
+    <div id="chat-toggle-btn">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>
+    </div>
+    
+    <!-- Chat window -->
+    <div id="chat-container">
+        <div id="chat-messages"></div>
+        <div id="chat-input">
+            <input type="text" id="message-input" placeholder="Type your message...">
+            <button id="send-button">Send</button>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            const chatMessages = document.getElementById('chat-messages');
+            const messageInput = document.getElementById('message-input');
+            const sendButton = document.getElementById('send-button');
+            const chatToggleBtn = document.getElementById('chat-toggle-btn');
+            const chatContainer = document.getElementById('chat-container');
+            const url = "http://localhost:3000/api";
+            let threadId = null;
+            const urlPath = window.location.pathname.split('/');
+            const accountId = urlPath[urlPath.length - 3];
+            const assistantId = urlPath[urlPath.length - 2];
+            const access_token = urlPath[urlPath.length - 1];
+            console.log("access token = ",access_token)
+            console.log("account = ",accountId)
+            let socket;
+
+            // Toggle chat visibility
+            chatToggleBtn.addEventListener('click', () => {
+                chatContainer.style.display = chatContainer.style.display === 'none' ? 'flex' : 'none';
+                if (chatContainer.style.display === 'flex') {
+                    createThread();
+                }
+            });
+
+            async function createThread() {
+                try {
+                    const response = await fetch(`${url}/thread`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${access_token}`
+                        },
+                        body: JSON.stringify({
+                            "asst_id": assistantId,
+                            "agent": "NA",
+                            "status": "created",
+                            "account": accountId
+                        })
+                    });
+                    const data = await response.json();
+                    threadId = data.thread_id;
+                    setupSocket();
+                    fetchMessages();
+                } catch (error) {
+                    console.error('Error creating thread:', error);
+                }
+            }
+
+            async function sendMessage(message) {
+                const newMsg = message.trim();
+                if (!threadId || !newMsg) return;
+
+                // Append user message to chat
+                appendMessage('user', newMsg);
+                messageInput.value = '';
+
+                try {
+                    const response = await fetch(`${url}/thread/${threadId}/message`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json','Authorization': `Bearer ${access_token}` },
+                        body: JSON.stringify({ message:newMsg })
+                    });
+                    console.log("generated response = ",response)
+                    const data = await response.json();
+                    if (data.response) {
+                        appendMessage('assistant', data.response);
+                    }
+                } catch (error) {
+                    console.error('Error sending message:', error);
+                }
+            }
+
+            async function fetchMessages() {
+                if (!threadId) return;
+                try {
+                    const response = await fetch(`${url}/thread/${threadId}`,{
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${access_token}`
+                        },
+                    });
+                    const data = await response.json();
+                    chatMessages.innerHTML = '';
+                    data.messages.reverse().forEach(msg => {
+                        const content = msg.content.map(part => part.text.value).join(' ');
+                        appendMessage(msg.role, content);
+                    });
+                } catch (error) {
+                    console.error('Error fetching messages:', error);
+                }
+            }
+
+            function setupSocket() {
+                if (!threadId) return;
+                socket = new WebSocket(`ws://localhost:3000/socket.io/thread-${threadId}?EIO=4&transport=websocket`);
+                
+                socket.onmessage = (event) => {
+                    console.log("socket event onmessage ",event)
+                    const data = JSON.parse(event.data);
+                    if (data.event === 'agent-msg') {
+                        appendMessage('agent', data.message);
+                    }
+                };
+
+                socket.onopen = () => console.log('Socket connected');
+                socket.onclose = () => console.log('Socket disconnected');
+            }
+
+            function appendMessage(role, message) {
+                const messageDiv = document.createElement('div');
+                messageDiv.textContent = message;
+                messageDiv.style.textAlign = role === 'user' ? 'right' : 'left';
+                messageDiv.style.margin = '5px 0';
+                messageDiv.style.padding = '8px';
+                messageDiv.style.borderRadius = '4px';
+                messageDiv.style.backgroundColor = role === 'user' ? '#e0f7fa' : (role === 'agent' ? '#32a83c' : '#fff9c4');
+                chatMessages.appendChild(messageDiv);
+                chatMessages.scrollTop = chatMessages.scrollHeight;
+            }
+
+            sendButton.addEventListener('click', () => sendMessage(messageInput.value));
+            messageInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendMessage(messageInput.value); });
+        })();
+    </script>
+</body>
+</html>
